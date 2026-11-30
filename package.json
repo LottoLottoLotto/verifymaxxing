@@ -1,0 +1,24 @@
+{
+  "name": "verifymaxxing",
+  "version": "0.1.0",
+  "description": "Fingerprint what a model endpoint serves and tell whether two fingerprints come from the same model.",
+  "license": "MIT",
+  "repository": "github:LottoLottoLotto/verifymaxxing",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "vmx": "dist/src/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsc -p . && node --test \"dist/test/*.test.js\"",
+    "vmx": "node dist/src/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}
