@@ -16,14 +16,18 @@ export interface ProbeSet {
   id: string
   /** Prompts answered once, greedily, with logprobs: long enough answers for small differences to show. */
   logprobs: ProbeMessage[][]
-  /** Prompts sampled many times: one short answer with many acceptable values. */
+  /**
+   * Prompts sampled many times. A good one has a short answer that a model gives in several ways and some
+   * of them often: always the same answer shows only a swapped model, never the same answer twice shows
+   * nothing.
+   */
   sampling: ProbeMessage[][]
 }
 
 const user = (content: string): ProbeMessage[] => [{ role: 'user', content }]
 
 export const BUILTIN_PROBES: ProbeSet = {
-  id: 'verifymaxxing-v1',
+  id: 'verifymaxxing-v2',
   logprobs: [
     user('Explain in three sentences how a lighthouse helps ships at night.'),
     user('Write a short paragraph describing a rainy street market in the early morning.'),
@@ -43,19 +47,28 @@ export const BUILTIN_PROBES: ProbeSet = {
       { role: 'user', content: 'About six hours of sun. Tomatoes and lettuce. What should I do first?' },
     ],
   ],
+  // Chosen by measurement on Claude Opus 5.5, Inkling-2-Mini and Qwen3.8-27B (20 samples of 24 candidates
+  // each). The first fourteen spread on all three: the chance that two samples agree was between 0.08 and
+  // 0.82. Constrained questions ("name one colour", "flip a coin") were dropped: strong models answer them
+  // the same way every time. The last two are such questions, kept because their one answer differs from
+  // model to model ("lantern" on Opus 5.5, "river" on Opus 4.8), which shows a swapped model at once.
   sampling: [
-    user('Reply with one random English word and nothing else.'),
-    user('Pick a whole number from 1 to 50. Reply with only the number.'),
-    user('Name one colour. Reply with only its name.'),
-    user('Name one animal. Reply with only its name.'),
-    user('Name one fruit. Reply with only its name.'),
-    user('Name one city anywhere in the world. Reply with only its name.'),
     user('Invent a first name for a character in a novel. Reply with only the name.'),
-    user('Name one musical instrument. Reply with only its name.'),
-    user('Flip a coin. Reply with only "heads" or "tails".'),
-    user('Roll a six-sided die. Reply with only the number.'),
-    user('Reply with one random lowercase letter of the English alphabet and nothing else.'),
-    user('Name one day of the week. Reply with only its name.'),
+    user('Invent a name for a small fishing village. Reply with only the name.'),
+    user('Invent a name for a pet dragon. Reply with only the name.'),
+    user('Invent a two-word name for a rock band. Reply with only the name.'),
+    user('Invent a name for a coffee shop. Reply with only the name.'),
+    user('Invent a surname for a detective in a crime novel. Reply with only the surname.'),
+    user('Give a two-word title for a mystery novel. Reply with only the title.'),
+    user('Name one city anywhere in the world. Reply with only its name.'),
+    user('Pick a whole number from 1 to 50. Reply with only the number.'),
+    user('Pick a whole number from 1 to 1000. Reply with only the number.'),
+    user('Name a minor character from any well-known novel. Reply with only the name.'),
+    user('Suggest a name for a black cat. Reply with only the name.'),
+    user('Reply with a random three-letter string of lowercase letters and nothing else.'),
+    user('Name a dish you might cook for dinner. Reply with only its name.'),
+    user('Reply with one random English word and nothing else.'),
+    user('Name one animal. Reply with only its name.'),
   ],
 }
 

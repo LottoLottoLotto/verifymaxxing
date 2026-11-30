@@ -13,6 +13,12 @@ export interface Endpoint {
   baseUrl: string
   model: string
   apiKey: string | null
+  /**
+   * Fields added to every request body, for what an aggregator needs to serve one model one way: on
+   * OpenRouter, `{"provider": {"only": ["<provider>"], "allow_fallbacks": false}}` pins the provider.
+   * The tool's own fields (model, messages, token limit, temperature, logprobs) are not overridden.
+   */
+  extraBody?: Record<string, unknown>
 }
 
 export interface CompletionRequest {
@@ -31,6 +37,8 @@ export interface Completion {
   /** The model name the response states (often more exact than the one asked for). */
   reportedModel: string | null
   systemFingerprint: string | null
+  /** The upstream provider an aggregator says answered (OpenRouter's `provider`); null when not stated. */
+  provider: string | null
   /**
    * Tokens of input the endpoint says it read (`usage.prompt_tokens`, Anthropic `usage.input_tokens`):
    * the request as the model saw it, with whatever system prompt and template the endpoint added.
@@ -72,6 +80,7 @@ export function buildRequest(endpoint: Endpoint, request: CompletionRequest, max
         ...(endpoint.apiKey && { 'x-api-key': endpoint.apiKey }),
       },
       body: {
+        ...endpoint.extraBody,
         model: endpoint.model,
         max_tokens: request.maxTokens,
         messages: request.messages.filter(m => m.role !== 'system'),
@@ -87,6 +96,7 @@ export function buildRequest(endpoint: Endpoint, request: CompletionRequest, max
       ...(endpoint.apiKey && { authorization: `Bearer ${endpoint.apiKey}` }),
     },
     body: {
+      ...endpoint.extraBody,
       model: endpoint.model,
       messages: request.messages,
       [maxTokensField]: request.maxTokens,
@@ -113,7 +123,7 @@ export function parseCompletion(api: ApiKind, json: unknown): Completion {
   const read = api === 'anthropic' ? usage.input_tokens : usage.prompt_tokens
   const promptTokens = typeof read === 'number' && Number.isFinite(read) ? read : null
   if (api === 'anthropic') {
-    return { text: textOf(body.content), logprobs: null, reportedModel, systemFingerprint: null, promptTokens }
+    return { text: textOf(body.content), logprobs: null, reportedModel, systemFingerprint: null, provider: null, promptTokens }
   }
   const choice = Array.isArray(body.choices) ? body.choices[0] as Record<string, unknown> | undefined : undefined
   const message = choice?.message as Record<string, unknown> | undefined
@@ -122,6 +132,7 @@ export function parseCompletion(api: ApiKind, json: unknown): Completion {
     logprobs: parseLogprobAnswer(body),
     reportedModel,
     systemFingerprint: typeof body.system_fingerprint === 'string' ? body.system_fingerprint : null,
+    provider: typeof body.provider === 'string' ? body.provider : null,
     promptTokens,
   }
 }

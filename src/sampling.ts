@@ -76,6 +76,12 @@ export interface PromptDistance {
 export interface SamplingComparison {
   /** Prompts both sides sampled at least MIN_SAMPLES times. */
   compared: number
+  /**
+   * Of those, prompts whose answers can show a shift: more than one answer was given, and some answer was
+   * given more than once. A prompt always answered alike can only show a swapped model; one never answered
+   * the same way twice shows nothing.
+   */
+  informative: number
   /** Mean total variation distance over the compared prompts (null: none). */
   statistic: number | null
   /** What that mean is on average when both sides come from one source, at these sample sizes. */
@@ -108,7 +114,7 @@ export function compareSamples(
     const answersB = b[i] ?? []
     if (answersA.length >= MIN_SAMPLES && answersB.length >= MIN_SAMPLES) pairs.push({ prompt: i, a: answersA, b: answersB })
   }
-  if (pairs.length === 0) return { compared: 0, statistic: null, expectedIfSame: null, pValue: null, prompts: [] }
+  if (pairs.length === 0) return { compared: 0, informative: 0, statistic: null, expectedIfSame: null, pValue: null, prompts: [] }
 
   const prompts = pairs.map(pair => ({ prompt: pair.prompt, distance: totalVariation(pair.a, pair.b), samplesA: pair.a.length, samplesB: pair.b.length }))
   const statistic = prompts.reduce((sum, p) => sum + p.distance, 0) / prompts.length
@@ -131,6 +137,10 @@ export function compareSamples(
   }
   return {
     compared: pairs.length,
+    informative: pooled.filter((pool) => {
+      const distinct = new Set(pool).size
+      return distinct > 1 && distinct < pool.length
+    }).length,
     statistic,
     expectedIfSame: total / permutations,
     pValue: (atLeast + 1) / (permutations + 1),

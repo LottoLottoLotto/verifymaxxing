@@ -21,7 +21,7 @@ hosted or local servers) and with Anthropic's Messages API.
 | Method | Needs | What it compares | Strength |
 |---|---|---|---|
 | `logprobs` | An endpoint that reports token logprobs | Greedy answers to 10 prompts: the tokens chosen and the logprobs of their top alternatives, over the first 32 tokens | Separates the same weights from another quantization with 10 requests |
-| `sample` | Nothing special | 12 prompts with one short answer each ("name one colour"), sampled many times; a permutation test on the answer distributions | Works on any API; needs hundreds of requests and sees only shifts large enough for the sample size |
+| `sample` | Nothing special | 16 prompts with one short answer each ("invent a name for a pet dragon"), sampled many times; a permutation test on the answer distributions | Works on any API; needs hundreds of requests and sees only shifts large enough for the sample size |
 
 `--method auto` (the default) uses logprobs when the endpoint reports them and sampling otherwise.
 Anthropic's API reports no logprobs, so it is always sampled.
@@ -100,6 +100,7 @@ Snapshots go to `snapshots/<model>-<date>-<time>.json` by default.
 - `--temperature <t>`: sampling temperature. By default none is sent and the endpoint's own applies, since
   some models accept no other.
 - `--concurrency <n>`: requests at once (default 4). Rate limits and server errors are retried.
+- `--extra-body <json>`: fields added to every request (see "Through an aggregator" below).
 
 Two snapshots are compared only where they were taken the same way: the same probe set, and per method
 the same settings.
@@ -149,6 +150,32 @@ Engines also differ in what they report, for the same weights. Chat-template con
 (`<|message_model|>`, `<think>`) that one engine lists among an answer's tokens and another hides are
 left out before the answers are compared.
 
+## Through an aggregator, or through a coding tool
+
+Anything between you and the model is part of what gets fingerprinted. Two cases matter.
+
+**An aggregator (OpenRouter and the like)** may send one model name to several providers, which can
+run different precisions. A fingerprint that mixes them is of no use, so pin one provider:
+
+```
+vmx snapshot --base-url https://openrouter.ai/api/v1 --model <vendor/model> \
+  --extra-body '{"provider":{"only":["<provider>"],"allow_fallbacks":false}}'
+```
+
+The extra fields are kept in the snapshot. When responses name the provider that answered (OpenRouter's
+`provider`), that is recorded too: `snapshot` warns when more than one answered, and `compare` points
+out when the providers differ. Take one snapshot per provider to compare providers of the same model.
+
+**A coding tool or chat app** adds its own context to every request, and that changes the answers. Sampled
+through one coding tool with the tool's own system prompt replaced and no tools enabled, each request
+still carried a block of harness rules, the operating system's version, the working folder and the day's
+date. Changing only the folder name in that context moved one model's answer to "name one city" from
+Tokyo in 16 of 30 samples to Kyoto in 27 of 30, and the comparison came out different (p = 0.0004). The
+input check caught it, because the folder name changed the token count. It would not catch the date,
+which changes every day at the same length. So a snapshot taken through such a tool can show a model
+swapped for another, but two of them taken on different days are not like for like. To watch a model
+over time, call the API directly, with a key.
+
 ## What a difference can mean
 
 The tool sees behaviour, not weights. All of these change a fingerprint:
@@ -175,12 +202,22 @@ Five snapshots of live endpoints (30 November 2026), each compared with the firs
 | The same model at its original precision, on another host and engine | Different | same | 0.762 | 30% |
 | Another model (Qwen3.8-27B) | Different | counts vary | n/a | 100% |
 
-Sampling, at 20 samples per prompt on the same endpoints: the endpoint against itself gave p = 0.87, the
-other model p = 0.0002, and the other precision of the same model p = 0.06, which 20 samples do not
-separate. A change that small needs logprobs, or many more samples.
+Sampling, on models without usable logprobs or to see what sampling alone can do:
 
-The Anthropic path is covered by tests against the documented request and response shapes; it has not
-been run against the live API.
+| Compared | Samples per prompt | Result |
+|---|---|---|
+| Claude Opus 5.5 with itself | 20 | No difference (p = 0.74); 14 of the 16 prompts able to show a shift |
+| Claude Opus 5.5 with Claude Opus 4.8 (earlier 12-prompt set) | 30 | Different (p = 0.0002): six prompts had a different usual answer |
+| Inkling-2-Mini (Tenstorrent build) with itself | 40 | No difference (p = 0.71) |
+| Inkling-2-Mini, Tenstorrent build with original precision | 40 | Not separated (p = 0.015) |
+
+Sampling tells one model from another easily. It did not separate two precisions of the same model at 40
+samples per prompt, which logprobs did with 10 requests: a change that small needs logprobs, or several
+hundred samples per prompt. The Claude snapshots were taken through a coding tool, with the limits
+described above.
+
+The Anthropic API path itself is covered by tests against the documented request and response shapes; it
+has not been run against the live API. Neither has OpenRouter.
 
 ## Your own probes
 
@@ -192,11 +229,24 @@ vmx probes --json > my-probes.json     # edit the prompts, change "id"
 vmx snapshot … --probes my-probes.json
 ```
 
-Sampling prompts work best when the answer is one or two words with a handful of likely values.
+A sampling prompt is useful when a model answers it in several ways and some of them often. Measure
+before trusting one: sample it 20 times on the models you care about. The built-in set was chosen that
+way from 24 candidates, on Claude Opus 5.5, Inkling-2-Mini and Qwen3.8-27B:
+
+- Constrained questions ("name one colour", "flip a coin", "name a day of the week") were answered the
+  same way every time by the strongest model. They can show a swapped model and nothing subtler.
+- Free invention with no anchor ("make up a word that does not exist") gave 19 different answers in 20
+  samples, which shows next to nothing.
+- Invention with an anchor ("invent a name for a pet dragon", "a two-word title for a mystery novel")
+  gave a few favourites and a tail on all three models. Fourteen of the sixteen built-in prompts are of
+  this kind; two constrained ones are kept because their single answer differs from model to model.
+
+`compare` reports how many prompts were able to show a shift, so "no difference detected" can be read
+for what it is worth.
 
 ## Cost
 
-Logprobs: 10 requests of up to 64 tokens. Sampling at the default 40 samples: 480 requests of a few
+Logprobs: 10 requests of up to 64 tokens. Sampling at the default 40 samples: 640 requests of a few
 tokens each for an ordinary model, around a hundred tokens each for a reasoning model.
 
 ## Origin

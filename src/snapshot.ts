@@ -27,11 +27,14 @@ export interface Snapshot {
   version: string
   createdAt: string
   label: string | null
-  /** Where it was taken; the API key is never stored. */
-  endpoint: { api: ApiKind; baseUrl: string; model: string }
+  /** Where it was taken and with which extra request fields; the API key is never stored. */
+  endpoint: { api: ApiKind; baseUrl: string; model: string; extraBody?: Record<string, unknown> }
   probeSet: { id: string; hash: string }
-  /** How often each model name and system fingerprint was stated in the responses. */
-  reported: { models: Record<string, number>; systemFingerprints: Record<string, number> }
+  /**
+   * How often each model name, system fingerprint and upstream provider (as an aggregator names it) was
+   * stated in the responses.
+   */
+  reported: { models: Record<string, number>; systemFingerprints: Record<string, number>; providers?: Record<string, number> }
   /**
    * Greedy answers with logprobs, one per logprob prompt (null: no usable answer). `promptTokens`: the
    * input tokens the endpoint said it read for each (null: not stated). null: not taken.
@@ -103,12 +106,14 @@ export async function takeSnapshot(endpoint: Endpoint, probes: ProbeSet, options
   const concurrency = options.concurrency ?? 4
   const logprobParams: LogprobParams = { maxTokens: options.logprobMaxTokens ?? 64, topLogprobs: TOP_LOGPROBS, comparedTokens: COMPARED_TOKENS }
   const samplingParams: SamplingParams = { maxTokens: options.samplingMaxTokens ?? DEFAULT_SAMPLING_MAX_TOKENS, temperature: options.samplingTemperature ?? null }
-  const reported: Snapshot['reported'] = { models: {}, systemFingerprints: {} }
+  const providers: Record<string, number> = {}
+  const reported: Snapshot['reported'] = { models: {}, systemFingerprints: {}, providers }
 
   const ask = async (request: CompletionRequest): Promise<Completion> => {
     const completion = await complete(endpoint, request, options.http)
     count(reported.models, completion.reportedModel)
     count(reported.systemFingerprints, completion.systemFingerprint)
+    count(providers, completion.provider)
     return completion
   }
   const logprobRequest = (messages: CompletionRequest['messages']): CompletionRequest =>
@@ -183,7 +188,7 @@ export async function takeSnapshot(endpoint: Endpoint, probes: ProbeSet, options
     version: VERSION,
     createdAt: (options.now ?? new Date()).toISOString(),
     label: options.label ?? null,
-    endpoint: { api: endpoint.api, baseUrl: endpoint.baseUrl, model: endpoint.model },
+    endpoint: { api: endpoint.api, baseUrl: endpoint.baseUrl, model: endpoint.model, ...(endpoint.extraBody && { extraBody: endpoint.extraBody }) },
     probeSet: { id: probes.id, hash: probeSetHash(probes) },
     reported,
     logprobs,

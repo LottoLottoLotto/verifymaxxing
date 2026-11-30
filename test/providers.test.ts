@@ -22,6 +22,16 @@ test('OpenAI-style requests send only what was asked', () => {
   assert.equal(buildRequest({ ...openai, apiKey: null }, request).headers.authorization, undefined)
 })
 
+test('extra request fields are added without replacing the request itself', () => {
+  const pinned = { provider: { only: ['anthropic'], allow_fallbacks: false }, model: 'another-model', messages: [] }
+  const body = buildRequest({ ...openai, extraBody: pinned }, request).body
+  assert.deepEqual(body.provider, pinned.provider)
+  assert.equal(body.model, 'm')
+  assert.deepEqual(body.messages, request.messages)
+  assert.deepEqual(buildRequest({ ...anthropic, extraBody: { metadata: { user_id: 'u' } } }, request).body.metadata, { user_id: 'u' })
+  assert.equal(parseCompletion('openai', { provider: 'Anthropic', choices: [{ message: { content: 'x' } }] }).provider, 'Anthropic')
+})
+
 test('Anthropic requests carry the system prompt apart and never ask for logprobs', () => {
   const http = buildRequest(anthropic, { ...request, temperature: 1, topLogprobs: 5 })
   assert.equal(http.url, 'https://api.anthropic.com/v1/messages')
@@ -33,7 +43,7 @@ test('Anthropic requests carry the system prompt apart and never ask for logprob
 test('responses of both styles give the text and the stated model', () => {
   assert.deepEqual(
     parseCompletion('anthropic', { model: 'claude-x-20260101', content: [{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: 'Blue' }], usage: { input_tokens: 14, output_tokens: 3 } }),
-    { text: 'Blue', logprobs: null, reportedModel: 'claude-x-20260101', systemFingerprint: null, promptTokens: 14 },
+    { text: 'Blue', logprobs: null, reportedModel: 'claude-x-20260101', systemFingerprint: null, provider: null, promptTokens: 14 },
   )
   const parsed = parseCompletion('openai', {
     model: 'gpt-x-2026-01-01',

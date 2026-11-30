@@ -114,6 +114,17 @@ export function compareSnapshots(a: Snapshot, b: Snapshot, options: CompareOptio
   if (!sameJson(Object.keys(a.reported.systemFingerprints).sort(), Object.keys(b.reported.systemFingerprints).sort())) {
     notes.push(`the responses state different system fingerprints: ${names(a.reported.systemFingerprints)} / ${names(b.reported.systemFingerprints)}`)
   }
+  const providersA = a.reported.providers ?? {}
+  const providersB = b.reported.providers ?? {}
+  if (!sameJson(Object.keys(providersA).sort(), Object.keys(providersB).sort())) {
+    notes.push(`different upstream providers answered: ${names(providersA)} / ${names(providersB)}`)
+  }
+  for (const [side, providers] of [['A', providersA], ['B', providersB]] as const) {
+    if (Object.keys(providers).length > 1) notes.push(`${side} was answered by several upstream providers (${names(providers)}): its fingerprint mixes them; pin one`)
+  }
+  if (!sameJson(a.endpoint.extraBody ?? {}, b.endpoint.extraBody ?? {})) {
+    notes.push('the snapshots were taken with different extra request fields')
+  }
 
   const verdicts = [logprobs?.verdict, sampling?.verdict]
   const verdict: Verdict = verdicts.includes('different') ? 'different' : verdicts.includes('same') ? 'same' : 'inconclusive'
@@ -160,7 +171,7 @@ export function formatReport(report: Report, a: Snapshot, b: Snapshot): string {
   if (report.sampling) {
     const s = report.sampling
     lines.push(
-      `Sampled answers (${s.verdict === 'same' ? 'no difference detected' : s.verdict}): ${s.compared} prompts compared`,
+      `Sampled answers (${s.verdict === 'same' ? 'no difference detected' : s.verdict}): ${s.compared} prompts compared, ${s.informative} of them able to show a shift`,
       `  mean distance ${fixed(s.statistic, 3)}  (expected from one source at these sample sizes: ${fixed(s.expectedIfSame, 3)})`,
       `  p-value ${s.pValue === null ? 'n/a' : s.pValue < 0.0001 ? s.pValue.toExponential(1) : s.pValue.toFixed(4)}  (different at or below ${s.alpha})`,
     )

@@ -77,5 +77,18 @@ test('prompts with too few samples on either side are left out', () => {
   const comparison = compareSamples([enough, enough, few], [enough, few, enough])
   assert.equal(comparison.compared, 1)
   assert.deepEqual(comparison.prompts.map(p => p.prompt), [0])
-  assert.deepEqual(compareSamples([few], [few]), { compared: 0, statistic: null, expectedIfSame: null, pValue: null, prompts: [] })
+  assert.deepEqual(compareSamples([few], [few]), { compared: 0, informative: 0, statistic: null, expectedIfSame: null, pValue: null, prompts: [] })
+})
+
+test('only prompts whose answers repeat and vary can show a shift', () => {
+  const always = (answer: string) => Array.from({ length: 12 }, () => answer)
+  const unique = (prefix: string) => Array.from({ length: 12 }, (_, i) => `${prefix}${i}`)
+  const mixed = [...always('tokyo').slice(0, 8), ...always('kyoto').slice(0, 4)]
+  // Always the same answer on both sides; never the same answer twice; a swapped model; a real spread.
+  const comparison = compareSamples(
+    [always('blue'), unique('a'), always('lantern'), mixed],
+    [always('blue'), unique('b'), always('river'), mixed],
+  )
+  assert.equal(comparison.compared, 4)
+  assert.equal(comparison.informative, 2)
 })

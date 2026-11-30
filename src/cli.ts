@@ -14,6 +14,8 @@ const USAGE = `verifymaxxing ${VERSION}: fingerprint what a model endpoint serve
       --api openai|anthropic   API style (default: anthropic for api.anthropic.com, otherwise openai)
       --key-env <NAME>         environment variable holding the API key
                                (default: OPENAI_API_KEY or ANTHROPIC_API_KEY)
+      --extra-body <json>      fields added to every request, e.g. to pin a provider on OpenRouter:
+                               '{"provider":{"only":["anthropic"],"allow_fallbacks":false}}'
       --method auto|logprobs|sample|both
                                auto (default): logprobs when the endpoint reports them, otherwise sampling
       --samples <n>            samples per sampling prompt (default 40)
@@ -63,6 +65,7 @@ async function snapshotCommand(argv: string[]): Promise<number> {
       model: { type: 'string' },
       api: { type: 'string' },
       'key-env': { type: 'string' },
+      'extra-body': { type: 'string' },
       method: { type: 'string', default: 'auto' },
       samples: { type: 'string' },
       temperature: { type: 'string' },
@@ -92,7 +95,18 @@ async function snapshotCommand(argv: string[]): Promise<number> {
   if (!apiKey) console.error(`No API key in $${keyEnv}; sending requests without one.`)
 
   const probes: ProbeSet = values.probes ? parseProbeSet(await readJson(values.probes)) : BUILTIN_PROBES
-  const endpoint: Endpoint = { api, baseUrl, model: values.model, apiKey }
+  let extraBody: Record<string, unknown> | undefined
+  if (values['extra-body'] !== undefined) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(values['extra-body'])
+    } catch {
+      throw new UsageError('--extra-body is not JSON')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new UsageError('--extra-body must be a JSON object')
+    extraBody = parsed as Record<string, unknown>
+  }
+  const endpoint: Endpoint = { api, baseUrl, model: values.model, apiKey, ...(extraBody && { extraBody }) }
   const tty = process.stderr.isTTY
   const failures = new Map<string, number>()
   const snapshot = await takeSnapshot(endpoint, probes, {
@@ -133,6 +147,9 @@ async function snapshotCommand(argv: string[]): Promise<number> {
   console.log(`${out}: ${parts.join(', ')}`)
   const models = Object.keys(snapshot.reported.models)
   if (models.length > 0) console.log(`Model stated by the endpoint: ${models.join(', ')}`)
+  const providers = Object.keys(snapshot.reported.providers ?? {})
+  if (providers.length > 0) console.log(`Upstream provider: ${providers.join(', ')}`)
+  if (providers.length > 1) console.error('Warning: several upstream providers answered, so this fingerprint mixes them. Pin one with --extra-body.')
   return 0
 }
 

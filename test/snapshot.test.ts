@@ -18,6 +18,8 @@ interface FakeModel {
   hiddenPromptTokens?: number
   /** Tokens its tokenizer makes of a word (another model family has another tokenizer). */
   tokensPerWord?: number
+  /** Upstream providers an aggregator spreads the requests over, in turn. */
+  upstream?: string[]
 }
 
 const BASE: FakeModel = { logprobShift: 0, logprobs: 'reported', answers: { blue: 5, red: 3, green: 2 }, seed: 1 }
@@ -53,7 +55,8 @@ function serve(model: FakeModel) {
       }
       return Response.json({ model: 'fake', choices: [{ message: { content: tokens.join(' ') }, logprobs: { content: tokens.map(entry) } }], usage: { prompt_tokens, completion_tokens: tokens.length } })
     }
-    return Response.json({ model: 'fake', choices: [{ message: { content: body.logprobs ? 'An answer.' : sample() } }], usage: { prompt_tokens } })
+    const provider = model.upstream?.[requests.length % model.upstream.length]
+    return Response.json({ model: 'fake', ...(provider && { provider }), choices: [{ message: { content: body.logprobs ? 'An answer.' : sample() } }], usage: { prompt_tokens } })
   }) as typeof fetch
   return { fetchImpl, requests }
 }
@@ -141,6 +144,20 @@ test('a changed model name in the responses is pointed out', async () => {
   const before = (await snapshotOf(BASE)).snapshot
   const after: Snapshot = { ...before, reported: { models: { 'fake-v2': 10 }, systemFingerprints: {} } }
   assert.match(compareSnapshots(before, after).notes.join('\n'), /different model names: fake \/ fake-v2/)
+})
+
+test('an aggregator spreading one model over several providers is pointed out', async () => {
+  const pin = { provider: { only: ['alpha'], allow_fallbacks: false } }
+  const pinned = (await snapshotOf({ ...BASE, logprobs: 'absent', upstream: ['alpha'] }, { samples: 12 }, { ...endpoint, extraBody: pin })).snapshot
+  assert.deepEqual(pinned.endpoint.extraBody, pin)
+  assert.deepEqual(Object.keys(pinned.reported.providers!), ['alpha'])
+
+  const unpinned = (await snapshotOf({ ...BASE, logprobs: 'absent', upstream: ['alpha', 'beta'], seed: 2 }, { samples: 12 })).snapshot
+  const notes = compareSnapshots(pinned, unpinned).notes.join('\n')
+  assert.match(notes, /different upstream providers answered: alpha \/ alpha, beta/)
+  assert.match(notes, /B was answered by several upstream providers \(alpha, beta\)/)
+  assert.match(notes, /different extra request fields/)
+  assert.deepEqual(compareSnapshots(pinned, pinned).notes, [])
 })
 
 test('responses without answer text are counted apart, not as an answer', async () => {
