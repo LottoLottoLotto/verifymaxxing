@@ -36,10 +36,12 @@ export interface Snapshot {
    */
   reported: { models: Record<string, number>; systemFingerprints: Record<string, number>; providers?: Record<string, number> }
   /**
-   * Greedy answers with logprobs, one per logprob prompt (null: no usable answer). `promptTokens`: the
-   * input tokens the endpoint said it read for each (null: not stated). null: not taken.
+   * Greedy answers with logprobs, one per logprob prompt (null: no usable answer). `repeats`: the answer
+   * to the same prompt asked again at once, which an endpoint with a prompt cache computes from its cache
+   * (see compareLogprobAsks). `promptTokens`: the input tokens the endpoint said it read for each prompt
+   * (null: not stated). null: not taken.
    */
-  logprobs: { params: LogprobParams; answers: (LogprobAnswer | null)[]; promptTokens: (number | null)[] } | null
+  logprobs: { params: LogprobParams; answers: (LogprobAnswer | null)[]; repeats?: (LogprobAnswer | null)[]; promptTokens: (number | null)[] } | null
   /**
    * Normalised sampled answers per sampling prompt. `failed`: requests that got no response. `empty`:
    * responses without answer text (a reasoning model that ran out of tokens while thinking); neither is
@@ -134,7 +136,16 @@ export async function takeSnapshot(endpoint: Endpoint, probes: ProbeSet, options
   const wantSampling = method === 'sample' || method === 'both' || (method === 'auto' && !wantLogprobs)
 
   const logprobTasks = wantLogprobs
-    ? probes.logprobs.map((messages, i) => async () => i === 0 && first ? first : await ask(logprobRequest(messages)))
+    ? probes.logprobs.map((messages, i) => async () => {
+        const completion = i === 0 && first ? first : await ask(logprobRequest(messages))
+        let repeat: LogprobAnswer | null = null
+        try {
+          repeat = (await ask(logprobRequest(messages))).logprobs
+        } catch {
+          // The first answer stands alone.
+        }
+        return { completion, repeat }
+      })
     : []
   const samplingTasks = wantSampling
     ? probes.sampling.flatMap(messages => Array.from({ length: samples }, () => async () =>
@@ -150,12 +161,17 @@ export async function takeSnapshot(endpoint: Endpoint, probes: ProbeSet, options
   let logprobs: Snapshot['logprobs'] = null
   if (wantLogprobs) {
     for (const result of logprobResults) if (result instanceof Error) options.onFailure?.(result)
-    const answers = logprobResults.map(result => result instanceof Error ? null : result.logprobs)
+    const answers = logprobResults.map(result => result instanceof Error ? null : result.completion.logprobs)
     if (answers.every(answer => answer === null)) {
       const error = logprobResults.find(result => result instanceof Error)
       throw new Error(`the endpoint gave no answer with logprobs${error instanceof Error ? ` (${error.message})` : ''}; use --method sample`)
     }
-    logprobs = { params: logprobParams, answers, promptTokens: logprobResults.map(result => result instanceof Error ? null : result.promptTokens) }
+    logprobs = {
+      params: logprobParams,
+      answers,
+      repeats: logprobResults.map(result => result instanceof Error ? null : result.repeat),
+      promptTokens: logprobResults.map(result => result instanceof Error ? null : result.completion.promptTokens),
+    }
   }
 
   let sampling: Snapshot['sampling'] = null

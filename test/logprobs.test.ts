@@ -25,11 +25,12 @@ test('the score is the mean logprob shift, judged against the threshold', () => 
   const near = compareLogprobAnswers(base, base.map(() => answer(WORDS, 0.1)))
   assert.ok(Math.abs(near.score! - 0.1) < 1e-9)
   assert.equal(near.agree, true, 'the shift of the same file on another machine')
+  assert.equal(compareLogprobAnswers(base, base.map(() => answer(WORDS, 0.25))).agree, true, 'the same file on another backend')
 
-  const far = compareLogprobAnswers(base, base.map(() => answer(WORDS, 0.3)))
-  assert.ok(Math.abs(far.score! - 0.3) < 1e-9)
+  const far = compareLogprobAnswers(base, base.map(() => answer(WORDS, 0.7)))
+  assert.ok(Math.abs(far.score! - 0.7) < 1e-9)
   assert.equal(far.divergedFraction, 0)
-  assert.equal(far.agree, false, 'the shift of another quantization, even with the same tokens')
+  assert.equal(far.agree, false, 'the shift of Q8 to Q4, even with the same tokens')
 })
 
 test('a different token is a divergence unless both sides had it as a near-tie', () => {

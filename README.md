@@ -20,26 +20,40 @@ hosted or local servers) and with Anthropic's Messages API.
 
 | Method | Needs | What it compares | Strength |
 |---|---|---|---|
-| `logprobs` | An endpoint that reports token logprobs | Greedy answers to 10 prompts: the tokens chosen and the logprobs of their top alternatives, over the first 32 tokens | Separates the same weights from another quantization with 10 requests |
+| `logprobs` | An endpoint that reports token logprobs | Greedy answers to 10 prompts, each asked twice: the tokens chosen and the logprobs of their top alternatives, over the first 32 tokens | Separates the same weights from another quantization with 20 requests |
 | `sample` | Nothing special | 16 prompts with one short answer each ("invent a name for a pet dragon"), sampled many times; a permutation test on the answer distributions | Works on any API; needs hundreds of requests and sees only shifts large enough for the sample size |
 
 `--method auto` (the default) uses logprobs when the endpoint reports them and sampling otherwise.
 Anthropic's API reports no logprobs, so it is always sampled.
 
 **Logprobs.** The same weights choose the same tokens and report nearly the same logprobs. Another
-quantization shifts the logprobs and soon picks a different token. The thresholds come from a calibration
-on Qwen3-0.6B against a Q8_0 reference:
+quantization shifts the logprobs and soon picks a different token. Measured, as the mean |Δlogprob| and
+the share of prompts whose answers diverged:
 
-| Compared with the reference | Mean \|Δlogprob\| | Prompts that diverged |
+| Compared | Mean \|Δlogprob\| | Diverged |
 |---|---|---|
-| Same file on another machine | about 0.10 | 0% |
-| Q6_K | about 0.30 | 18% |
-| Q4_K_M | about 0.6 | 68% |
+| **Identical weights** | | |
+| The same server, in the same cache state | 0.000 | 0% |
+| Qwen3-0.6B Q8_0 on two machines | about 0.10 | 0% |
+| Qwen3-4B Q4_K_M: a prompt computed fresh against the same prompt from the engine's prompt cache | 0.02 to 0.30 | 0% |
+| Qwen3-4B Q4_K_M on a CPU-only server against a GPU-assisted one | 0.23 | 10% |
+| **Different weights** | | |
+| Qwen3-0.6B Q8_0 against Q6_K | about 0.30 | 18% |
+| Qwen3-4B Q8_0 against Q4_K_M | 0.71 to 0.78 | 60% |
+| Qwen3-0.6B Q8_0 against Q4_K_M | about 0.6 | 68% |
+| Qwen3-4B Q4_K_M against Q2_K | 2.8 to 3.1 | 100% |
 | Another model | n/a | 100% |
 
-The defaults call two snapshots the same at a mean of at most 0.18 with at most 25% diverged. They are a
-starting point: compare two snapshots of an endpoint you trust to see its own noise, and set
-`--max-score` and `--max-diverged` to match.
+The defaults call two snapshots the same at a mean of at most 0.35 with at most 25% diverged. That passes
+every case of identical weights above and catches Q8 against Q4 and anything coarser. A near-lossless
+step (Q8 to Q6) falls inside the noise of running one file on different backends and is not told apart.
+The thresholds are a starting point: compare two snapshots of an endpoint you trust to see its own
+noise, and set `--max-score` and `--max-diverged` to match.
+
+Each logprob prompt is asked twice because an engine with a prompt cache does not compute a prompt it
+has seen before exactly as it computes a new one (the "fresh against cache" row). The second ask is
+answered from the cache, so two snapshots of identical weights on one setup always share a pair of
+answers in the same state, and compare at exactly 0. A prompt is compared on the pair that agrees best.
 
 **Sampling.** A model's answers to "name one colour" follow a distribution of its own. The statistic is
 the mean, over the prompts, of the total variation distance between the two sides' answer distributions.
@@ -116,7 +130,7 @@ DIFFERENT: both sides read the same input and answer differently, so the model o
 Input: the same prompt tokens on all 10 prompts: neither side adds a system prompt or uses another template.
 
 Logprobs (different): 10 prompts compared
-  mean |Δlogprob| 0.762  (same weights: at most 0.18)
+  mean |Δlogprob| 0.762  (same weights: at most 0.35)
   diverged prompts 30%  (same weights: at most 25%)
 ```
 
@@ -202,7 +216,22 @@ Five snapshots of live endpoints (30 November 2026), each compared with the firs
 | The same model at its original precision, on another host and engine | Different | same | 0.762 | 30% |
 | Another model (Qwen3.8-27B) | Different | counts vary | n/a | 100% |
 
-Sampling, on models without usable logprobs or to see what sampling alone can do:
+Quantizations of one model (Qwen3-4B, llama.cpp, one machine, thinking off), compared by sampling alone.
+Each cell is 20 comparisons on random subsets of 100 samples per prompt, and gives how many were called
+different:
+
+| Compared | 10 samples per prompt | 20 | 40 |
+|---|---|---|---|
+| Q8_0 with itself | 0 of 20 | 0 of 20 | 0 of 20 |
+| Q4_K_M with itself | 0 of 20 | 0 of 20 | 0 of 20 |
+| Q8_0 against Q4_K_M | 20 of 20 | 20 of 20 | 20 of 20 |
+| Q4_K_M against Q2_K | 20 of 20 | 20 of 20 | 20 of 20 |
+
+So a host serving Q4 for Q8, or Q2 for Q4, is caught by sampling at 10 samples per prompt (160 short
+requests), with no false alarm on the same file. That is one 4B model on one engine; larger models may
+move less under the same quantization.
+
+Sampling on other endpoints:
 
 | Compared | Samples per prompt | Result |
 |---|---|---|
@@ -211,10 +240,10 @@ Sampling, on models without usable logprobs or to see what sampling alone can do
 | Inkling-2-Mini (Tenstorrent build) with itself | 40 | No difference (p = 0.71) |
 | Inkling-2-Mini, Tenstorrent build with original precision | 40 | Not separated (p = 0.015) |
 
-Sampling tells one model from another easily. It did not separate two precisions of the same model at 40
-samples per prompt, which logprobs did with 10 requests: a change that small needs logprobs, or several
-hundred samples per prompt. The Claude snapshots were taken through a coding tool, with the limits
-described above.
+Sampling tells one model from another, and one quantization from a much coarser one, easily. It did not
+separate the two Inkling builds, whose sampled answers are effectively the same, although their logprobs
+differ about as much as Q8 and Q4 do. The Claude snapshots were taken through a coding tool, with the
+limits described above.
 
 The Anthropic API path itself is covered by tests against the documented request and response shapes; it
 has not been run against the live API. Neither has OpenRouter.
@@ -246,7 +275,7 @@ for what it is worth.
 
 ## Cost
 
-Logprobs: 10 requests of up to 64 tokens. Sampling at the default 40 samples: 640 requests of a few
+Logprobs: 20 requests of up to 64 tokens. Sampling at the default 40 samples: 640 requests of a few
 tokens each for an ordinary model, around a hundred tokens each for a reasoning model.
 
 ## Origin

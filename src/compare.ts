@@ -1,5 +1,5 @@
 /** Comparing two snapshots: by logprobs where both have them, by sampled answers where both have them. */
-import { compareLogprobAnswers, DEFAULT_THRESHOLDS, MIN_COMPARED_PROMPTS, type LogprobComparison, type LogprobThresholds } from './logprobs.js'
+import { compareLogprobAsks, DEFAULT_THRESHOLDS, MIN_COMPARED_PROMPTS, type LogprobComparison, type LogprobThresholds } from './logprobs.js'
 import { compareSamples, MIN_SAMPLES, type SamplingComparison } from './sampling.js'
 import type { Snapshot } from './snapshot.js'
 
@@ -87,7 +87,8 @@ export function compareSnapshots(a: Snapshot, b: Snapshot, options: CompareOptio
     if (!sameJson(a.logprobs.params, b.logprobs.params)) {
       notes.push('logprobs not compared: the snapshots were taken with different logprob settings')
     } else {
-      const comparison = compareLogprobAnswers(a.logprobs.answers, b.logprobs.answers, thresholds)
+      const asks = (side: NonNullable<Snapshot['logprobs']>) => side.answers.map((answer, i) => [answer, side.repeats?.[i] ?? null])
+      const comparison = compareLogprobAsks(asks(a.logprobs), asks(b.logprobs), thresholds)
       logprobs = { ...comparison, thresholds, verdict: comparison.agree === null ? 'inconclusive' : comparison.agree ? 'same' : 'different' }
       if (comparison.agree === null) notes.push(`logprobs inconclusive: ${comparison.compared} prompts answered by both, ${MIN_COMPARED_PROMPTS} needed`)
     }

@@ -20,6 +20,8 @@ interface FakeModel {
   tokensPerWord?: number
   /** Upstream providers an aggregator spreads the requests over, in turn. */
   upstream?: string[]
+  /** Added to the logprobs of a prompt the server has answered before: an engine's prompt cache at work. */
+  cachedShift?: number
 }
 
 const BASE: FakeModel = { logprobShift: 0, logprobs: 'reported', answers: { blue: 5, red: 3, green: 2 }, seed: 1 }
@@ -28,6 +30,7 @@ const BASE: FakeModel = { logprobShift: 0, logprobs: 'reported', answers: { blue
 function serve(model: FakeModel) {
   const random = seededRandom(model.seed)
   const requests: { url: string; headers: Record<string, string>; body: Record<string, unknown> }[] = []
+  const seen = new Set<string>()
   const sample = () => {
     const entries = Object.entries(model.answers)
     let at = random() * entries.reduce((sum, [, weight]) => sum + weight, 0)
@@ -50,10 +53,12 @@ function serve(model: FakeModel) {
       const prompt = (body.messages as { content: string }[]).at(-1)!.content
       const tokens = prompt.split(' ').slice(0, 12)
       const entry = (token: string, i: number) => {
-        const logprob = -0.1 - (i % 3) * 0.2 + model.logprobShift
+        const logprob = -0.1 - (i % 3) * 0.2 + model.logprobShift + (seen.has(prompt) ? model.cachedShift ?? 0 : 0)
         return { token, logprob, top_logprobs: [{ token, logprob }, { token: `${token}~`, logprob: logprob - 1.5 }] }
       }
-      return Response.json({ model: 'fake', choices: [{ message: { content: tokens.join(' ') }, logprobs: { content: tokens.map(entry) } }], usage: { prompt_tokens, completion_tokens: tokens.length } })
+      const response = Response.json({ model: 'fake', choices: [{ message: { content: tokens.join(' ') }, logprobs: { content: tokens.map(entry) } }], usage: { prompt_tokens, completion_tokens: tokens.length } })
+      seen.add(prompt)
+      return response
     }
     const provider = model.upstream?.[requests.length % model.upstream.length]
     return Response.json({ model: 'fake', ...(provider && { provider }), choices: [{ message: { content: body.logprobs ? 'An answer.' : sample() } }], usage: { prompt_tokens } })
@@ -63,18 +68,41 @@ function serve(model: FakeModel) {
 
 const endpoint: Endpoint = { api: 'openai', baseUrl: 'https://fake.test/v1', model: 'fake', apiKey: 'sk-secret' }
 
-async function snapshotOf(model: FakeModel, options: SnapshotOptions = {}, at: Endpoint = endpoint, probes: ProbeSet = BUILTIN_PROBES): Promise<{ snapshot: Snapshot; requests: number }> {
-  const server = serve(model)
+async function snapshotOf(model: FakeModel, options: SnapshotOptions = {}, at: Endpoint = endpoint, probes: ProbeSet = BUILTIN_PROBES, server = serve(model)): Promise<{ snapshot: Snapshot; requests: number }> {
+  const before = server.requests.length
   const snapshot = await takeSnapshot(at, probes, { ...options, http: { fetchImpl: server.fetchImpl, sleep: async () => {} } })
-  return { snapshot, requests: server.requests.length }
+  return { snapshot, requests: server.requests.length - before }
 }
 
-test('an endpoint that reports logprobs is fingerprinted by them, one request per prompt', async () => {
+test('an endpoint that reports logprobs is fingerprinted by them, each prompt asked twice', async () => {
   const { snapshot, requests } = await snapshotOf(BASE)
-  assert.equal(requests, BUILTIN_PROBES.logprobs.length)
+  assert.equal(requests, 2 * BUILTIN_PROBES.logprobs.length)
   assert.equal(snapshot.sampling, null)
   assert.equal(snapshot.logprobs!.answers.filter(a => a !== null).length, BUILTIN_PROBES.logprobs.length)
-  assert.deepEqual(snapshot.reported.models, { fake: BUILTIN_PROBES.logprobs.length })
+  assert.equal(snapshot.logprobs!.repeats!.filter(a => a !== null).length, BUILTIN_PROBES.logprobs.length)
+  assert.deepEqual(snapshot.reported.models, { fake: requests })
+})
+
+test('an engine that computes cached prompts differently is not mistaken for other weights', async () => {
+  // Seen on llama.cpp: a prompt answered from the prompt cache scored up to 0.30 against the same prompt
+  // computed fresh; an engine could be worse. The first snapshot of a fresh server has fresh first
+  // answers; a later one has only cached answers.
+  const model: FakeModel = { ...BASE, cachedShift: 0.5 }
+  const server = serve(model)
+  const first = (await snapshotOf(model, {}, endpoint, BUILTIN_PROBES, server)).snapshot
+  const later = (await snapshotOf(model, {}, endpoint, BUILTIN_PROBES, server)).snapshot
+  const report = compareSnapshots(first, later)
+  assert.equal(report.verdict, 'same')
+  assert.equal(report.logprobs!.score, 0)
+
+  // Without the second ask the two would be called different, which is what the repeats are for.
+  const once = (snapshot: Snapshot): Snapshot => ({ ...snapshot, logprobs: { ...snapshot.logprobs!, repeats: undefined } })
+  assert.equal(compareSnapshots(once(first), once(later)).verdict, 'different')
+
+  // Other weights still differ in every pairing of asks, as long as they differ by more than the cache
+  // does (measured: at most 0.30 for the cache, at least 0.7 for Q8 against Q4).
+  const other = (await snapshotOf({ ...model, logprobShift: 1.5 })).snapshot
+  assert.equal(compareSnapshots(first, other).verdict, 'different')
 })
 
 test('an endpoint without logprobs is sampled, whether it ignores or refuses the request for them', async () => {
@@ -90,11 +118,11 @@ test('an endpoint without logprobs is sampled, whether it ignores or refuses the
 test('logprob snapshots tell the same weights from another quantization', async () => {
   const reference = (await snapshotOf(BASE)).snapshot
   const otherMachine = (await snapshotOf({ ...BASE, logprobShift: 0.08 })).snapshot
-  const otherQuant = (await snapshotOf({ ...BASE, logprobShift: 0.35 })).snapshot
+  const otherQuant = (await snapshotOf({ ...BASE, logprobShift: 0.7 })).snapshot
   assert.equal(compareSnapshots(reference, otherMachine).verdict, 'same')
   const report = compareSnapshots(reference, otherQuant)
   assert.equal(report.verdict, 'different')
-  assert.ok(Math.abs(report.logprobs!.score! - 0.35) < 1e-9)
+  assert.ok(Math.abs(report.logprobs!.score! - 0.7) < 1e-9)
 })
 
 test('sampled snapshots tell a model from one that answers differently, through the Anthropic API too', async () => {

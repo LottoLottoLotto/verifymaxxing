@@ -5,11 +5,21 @@
  * logprobs for them and their alternatives; another quantization shifts the logprobs and soon picks a
  * different token; another model differs from the first tokens on.
  *
- * Calibration (Qwen3-0.6B, greedy, first 32 tokens, top_logprobs 5) against a Q8_0 reference: the same
- * file on another machine scores about 0.10 with no diverged prompt, Q6_K about 0.30 (18% diverged),
- * Q4_K_M about 0.6 (68%), another model diverges on every prompt. The default thresholds sit between
- * "same file" and the nearest quant. They are a starting point: larger models and other engines may need
- * their own (compare two snapshots of an endpoint you trust to see its own noise).
+ * Measurements (greedy, first 32 tokens, top_logprobs 5), as mean |Δlogprob| and share of diverged prompts.
+ * Identical weights, which the thresholds must pass:
+ * - the same server in the same cache state: 0 and 0%;
+ * - Qwen3-0.6B Q8_0 on two machines: about 0.10 and 0%;
+ * - Qwen3-4B Q4_K_M on llama.cpp, a prompt computed fresh against the same prompt from the prompt cache:
+ *   0.02 on CPU alone, 0.19 to 0.30 where batches ran on a GPU and single tokens on the CPU, 0% diverged;
+ * - the same Q4_K_M file on a CPU-only server against a GPU-assisted one: 0.23 and 10%.
+ * Different weights, which they must catch:
+ * - Qwen3-4B Q8_0 against Q4_K_M: 0.71 to 0.78 and 60%; Q4_K_M against Q2_K: 2.8 to 3.1 and 100%;
+ * - Qwen3-0.6B Q8_0 against Q4_K_M: about 0.6 and 68%; against Q6_K: about 0.30 and 18%;
+ * - another model: every prompt diverges.
+ * The default score threshold, 0.35, clears the noise measured for identical weights and is half the
+ * smallest difference between Q8_0 and Q4_K_M. A near-lossless step (Q8_0 to Q6_K) falls inside the
+ * noise of running one file on different backends and is not told apart. The thresholds are a starting
+ * point: compare two snapshots of an endpoint you trust to see its own noise.
  */
 
 /** Tokens of each answer that are compared (the calibration's window). */
@@ -30,7 +40,7 @@ export interface LogprobThresholds {
   maxDiverged: number
 }
 
-export const DEFAULT_THRESHOLDS: LogprobThresholds = { maxScore: 0.18, maxDiverged: 0.25 }
+export const DEFAULT_THRESHOLDS: LogprobThresholds = { maxScore: 0.35, maxDiverged: 0.25 }
 
 export interface TokenLogprob {
   token: string
@@ -156,23 +166,46 @@ export interface LogprobComparison {
   agree: boolean | null
 }
 
-/** Compare two sets of answers to the same prompts, in the same order (null: that prompt has no answer). */
-export function compareLogprobAnswers(
-  a: readonly (LogprobAnswer | null)[],
-  b: readonly (LogprobAnswer | null)[],
+/** One prompt's answers from one side: every time it was asked (null: that ask gave no usable answer). */
+export type PromptAsks = readonly (LogprobAnswer | null)[]
+
+/** The closer of two comparisons: not diverged before diverged, then the smaller mean delta. */
+function closer(x: AnswerComparison, y: AnswerComparison): AnswerComparison {
+  if (x.diverged !== y.diverged) return x.diverged ? y : x
+  return (x.meanDelta ?? Infinity) <= (y.meanDelta ?? Infinity) ? x : y
+}
+
+/**
+ * Compare two sides' answers to the same prompts, in the same order. `a[i]` and `b[i]` are the asks of
+ * prompt i on each side; a prompt is compared on the pair of asks that agree best.
+ *
+ * Why more than one ask: an engine with a prompt cache does not compute a prompt it has seen before
+ * exactly as it computes a new one (see the measurements at the top: up to 0.30 on one llama.cpp setup,
+ * and exactly 0 between two fresh or two cached evaluations). Asking twice puts a cached answer on each
+ * side, so identical weights on one setup always have a pair in the same state; different weights differ
+ * in every pair.
+ */
+export function compareLogprobAsks(
+  a: readonly PromptAsks[],
+  b: readonly PromptAsks[],
   thresholds: LogprobThresholds = DEFAULT_THRESHOLDS,
 ): LogprobComparison {
   const deltas: number[] = []
   let compared = 0
   let diverged = 0
   for (let i = 0; i < Math.min(a.length, b.length); i++) {
-    const answerA = a[i]
-    const answerB = b[i]
-    if (!answerA || !answerB) continue
+    let best: AnswerComparison | null = null
+    for (const answerA of a[i] ?? []) {
+      for (const answerB of b[i] ?? []) {
+        if (!answerA || !answerB) continue
+        const comparison = compareAnswers(answerA, answerB)
+        best = best ? closer(best, comparison) : comparison
+      }
+    }
+    if (!best) continue
     compared++
-    const comparison = compareAnswers(answerA, answerB)
-    if (comparison.meanDelta !== null) deltas.push(comparison.meanDelta)
-    if (comparison.diverged) diverged++
+    if (best.meanDelta !== null) deltas.push(best.meanDelta)
+    if (best.diverged) diverged++
   }
   const score = mean(deltas)
   const divergedFraction = compared === 0 ? null : diverged / compared
@@ -180,4 +213,13 @@ export function compareLogprobAnswers(
     ? null
     : divergedFraction <= thresholds.maxDiverged && (score === null || score <= thresholds.maxScore)
   return { compared, score, divergedFraction, agree }
+}
+
+/** Compare two sets of single answers to the same prompts (null: that prompt has no answer). */
+export function compareLogprobAnswers(
+  a: readonly (LogprobAnswer | null)[],
+  b: readonly (LogprobAnswer | null)[],
+  thresholds: LogprobThresholds = DEFAULT_THRESHOLDS,
+): LogprobComparison {
+  return compareLogprobAsks(a.map(answer => [answer]), b.map(answer => [answer]), thresholds)
 }
