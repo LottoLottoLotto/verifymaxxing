@@ -1,8 +1,10 @@
 name: Release
 
-# Pushing a tag like v0.2.0 tests, builds standalone vmx binaries for Linux, macOS and Windows (Bun
-# --compile, no Node needed to run them), runs each on its own system, and publishes a GitHub release with
-# checksums.txt and the install scripts. "Run workflow" does everything except publish.
+# Pushing a tag like v0.3.0 tests, builds the vmx binaries for Linux, macOS and Windows, runs each on its
+# own system, and publishes a GitHub release with checksums.txt and the install scripts. "Run workflow"
+# does everything except publish.
+#
+# The file names are fixed: `vmx update` of every released version, and the install scripts, look for them.
 on:
   push:
     tags:
@@ -12,53 +14,48 @@ on:
 permissions:
   contents: read
 
-env:
-  BUN_VERSION: "1.5.0"
-
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      - name: Tag matches package.json
+          go-version-file: go.mod
+          cache: false # no dependencies
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Tag matches the version vmx reports
         if: github.ref_type == 'tag'
         run: |
-          want="v$(node -p 'require("./package.json").version')"
+          want="v$(go run ./cmd/vmx --version)"
           if [ "$GITHUB_REF_NAME" != "$want" ]; then
-            echo "tag $GITHUB_REF_NAME does not match package.json version $want" >&2
+            echo "tag $GITHUB_REF_NAME does not match the version in snapshot.go, $want" >&2
             exit 1
           fi
 
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          node-version: 22
-          cache: npm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - run: npm ci
-      - run: npm run build
-      - name: Compile standalone binaries
+          go-version-file: go.mod
+          cache: false # no dependencies
+      - name: Build binaries
+        env:
+          CGO_ENABLED: "0"
         run: |
           mkdir -p release
-          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64; do
-            out="release/vmx-$target"
-            case "$target" in windows-*) out="$out.exe" ;; esac
-            bun build dist/src/cli.js --compile --minify --target="bun-$target" --outfile "$out"
-          done
+          build() { GOOS="$1" GOARCH="$2" go build -trimpath -ldflags="-s -w" -o "release/$3" ./cmd/vmx; }
+          build linux amd64 vmx-linux-x64
+          build linux arm64 vmx-linux-arm64
+          build darwin amd64 vmx-darwin-x64
+          build darwin arm64 vmx-darwin-arm64
+          build windows amd64 vmx-windows-x64.exe
           cp install.sh install.ps1 release/
           (cd release && sha256sum vmx-* install.sh install.ps1 > checksums.txt && cat checksums.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: release/
@@ -84,22 +81,30 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: release
       - name: Checksum, version, probes, usage
         run: |
           set -euo pipefail
+          version="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' snapshot.go)"
           cd release
           grep " ${{ matrix.bin }}\$" checksums.txt | (sha256sum -c - 2>/dev/null || shasum -a 256 -c -)
           chmod +x "${{ matrix.bin }}"
-          version="$(./${{ matrix.bin }} --version)"
-          echo "version $version"
-          test "$version" = "$(node -p 'require("../package.json").version')"
-          ./${{ matrix.bin }} probes | head -n 3
-          ./${{ matrix.bin }} help | grep -q "vmx update"
+          test "$(./${{ matrix.bin }} --version)" = "$version"
+          ./${{ matrix.bin }} probes | grep "hash b7f56110e8fbac72"
+          ./${{ matrix.bin }} help | grep "vmx update"
+      - name: Replace itself with a published release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)" # outside the checkout, where vmx update would pull and build instead
+          cp "release/${{ matrix.bin }}" "$dir/vmx.exe"
+          "$dir/vmx.exe" update --version v0.2.0
+          test "$("$dir/vmx.exe" --version)" = 0.2.0
       - name: Install script
         if: runner.os != 'Windows'
         run: |
@@ -117,8 +122,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: release

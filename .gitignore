@@ -1,4 +1,7 @@
-node_modules/
-dist/
+/vmx
+/vmx.exe
 snapshots/
 *.snapshot.json
+# Left over from the Node versions
+node_modules/
+dist/

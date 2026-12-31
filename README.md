@@ -64,7 +64,7 @@ difference.
 
 ## Install
 
-**Release binary** (Linux and macOS, x64 and arm64; no Node needed):
+**Release binary** (Linux and macOS, x64 and arm64):
 
 ```
 curl -fsSL https://github.com/LottoLottoLotto/verifymaxxing/releases/latest/download/install.sh | sh
@@ -81,15 +81,15 @@ The scripts check the download against the release's `checksums.txt` and install
 (e.g. `v0.2.0`) to pin a release. The binaries are also attached to each
 [GitHub release](https://github.com/LottoLottoLotto/verifymaxxing/releases) for manual download.
 
-**From source** (Node 20 or later):
+**From source** (Go 1.26 or later, no other dependencies):
 
 ```
 git clone https://github.com/LottoLottoLotto/verifymaxxing && cd verifymaxxing
-npm install
-npm run build
+go build ./cmd/vmx
 ```
 
-Then `node dist/src/cli.js`, or `npm link` to have `vmx` on your PATH.
+That gives `./vmx`. vmx was a Node program up to v0.2.0; since v0.3.0 it is written in Go. Snapshots, probe
+sets and p-values are the same in both, so older snapshots keep comparing.
 
 ### Updating
 
@@ -99,9 +99,10 @@ vmx update --check    # only report: exit 0 up to date, 1 update available
 vmx update --version v0.2.0   # install a specific release (also a downgrade)
 ```
 
-A release binary replaces itself in place. In a source checkout `vmx update` runs `git pull --ff-only`,
-`npm ci` and `npm run build`, and `--check` reports how many commits it is behind. Set `GITHUB_TOKEN` to
-raise the GitHub API rate limit.
+A release binary replaces itself in place. A binary inside a source checkout is updated with
+`git pull --ff-only` and `go build` instead, and `--check` reports how many commits it is behind. A source
+checkout from the Node versions has to be set up again as above. Set `GITHUB_TOKEN` to raise the GitHub API
+rate limit.
 
 ## Use
 
@@ -329,5 +330,11 @@ serve a cheaper quant.
 ## Development
 
 ```
-npm test
+go test ./...
 ```
+
+The root package is the library (`TakeSnapshot`, `CompareSnapshots` and the statistics under them), which
+other Go programs can import; `cmd/vmx` is the command line. `testdata/golden.json` holds inputs and results
+of v0.2.0, the last Node version: the tests require every one to be reproduced exactly.
+
+To release, set `Version` in `snapshot.go`, then push a tag of the same version, such as `v0.3.0`.
