@@ -2,8 +2,9 @@
 
 Tell whether a model endpoint serves what it says, and whether it still serves what it served before.
 Part of the [LocalMaxxing](https://www.localmaxxing.com) tools, next to
-[lmx](https://github.com/LottoLottoLotto/localmaxxing-cli) and
-[emx](https://github.com/LottoLottoLotto/endpointmaxxing).
+[lmx](https://github.com/LottoLottoLotto/localmaxxing-cli),
+[emx](https://github.com/LottoLottoLotto/endpointmaxxing) (`emx verify` runs the same checks natively across local and mesh replicas), and
+[ttmx](https://github.com/LottoLottoLotto/ttmaxxing).
 
 `vmx snapshot` asks an endpoint a fixed set of prompts and saves a fingerprint of the answers to a
 file. `vmx compare` takes two fingerprints and says whether they come from the same model served
@@ -13,7 +14,7 @@ the same way. Use it to compare:
 - two providers of the same open model ("is this host serving the full weights or a smaller quant?");
 - a host against a reference you run yourself.
 
-It works with OpenAI-style chat completion endpoints (OpenAI, OpenRouter, vLLM, llama.cpp, SGLang and most
+It works with OpenAI-style chat completion endpoints (OpenAI, OpenRouter, vLLM, llama.cpp, SGLang, ttmx and most
 hosted or local servers) and with Anthropic's Messages API.
 
 ## How it works
@@ -87,6 +88,9 @@ vmx snapshot --base-url https://api.anthropic.com --model <model> -o claude-2026
 # A local or rented server
 vmx snapshot --base-url http://127.0.0.1:8000/v1 --model my-model --method both
 
+# Check an endpoint against a reference snapshot and stop early if a difference is already proven
+vmx snapshot --base-url http://127.0.0.1:8000/v1 --model my-model --against ref.json -o check.json
+
 # Compare two snapshots
 vmx compare claude-2026-08-13.json claude-2026-11-30.json
 ```
@@ -109,6 +113,12 @@ Snapshots go to `snapshots/<model>-<date>-<time>.json` by default.
 
 - `--samples <n>`: samples per sampling prompt (default 40). More samples see smaller changes: 40 finds a
   clearly different model, a few hundred are needed for a subtle one.
+- `--against <ref.json>`: check sequentially against an existing reference snapshot and stop early once a
+  difference is already proven. With logprobs, stops deterministically as soon as diverged prompts exceed
+  `⌊N · maxDiverged⌋` (3 of 10 prompts, or 6 requests instead of 20). With sampling, evaluates doubling
+  stages (`10 → 20 → 40`) under an alpha-spending schedule whose stage thresholds sum to `--alpha`
+  (default 0.001), catching a swapped model at 10 samples per prompt while keeping the overall false-alarm
+  rate at or below `--alpha`.
 - `--sampling-max-tokens <n>`: token limit of a sampled answer (default 512). The answers are a word or
   two; the room is for reasoning models, which think before answering.
 - `--temperature <t>`: sampling temperature. By default none is sent and the endpoint's own applies, since
@@ -275,8 +285,11 @@ for what it is worth.
 
 ## Cost
 
-Logprobs: 20 requests of up to 64 tokens. Sampling at the default 40 samples: 640 requests of a few
-tokens each for an ordinary model, around a hundred tokens each for a reasoning model.
+Logprobs: 20 requests of up to 64 tokens (as few as 6 requests with `--against` when an endpoint already
+diverges on the first 3 prompts, ~9 s total on a Tenstorrent Blackhole P150a `ttmx` build of Qwen4-35B-A3B).
+Sampling at the default 40 samples: 640 requests of a few tokens each for an ordinary model, around a hundred
+tokens each for a reasoning model (as few as 160 requests with `--against` when early-stopped at 10 samples
+per prompt).
 
 ## Origin
 

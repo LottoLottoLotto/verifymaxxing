@@ -23,6 +23,9 @@ const USAGE = `verifymaxxing ${VERSION}: fingerprint what a model endpoint serve
       --sampling-max-tokens <n>
                                token limit of a sampled answer (default 512: room for a reasoning
                                model to think before its one-word answer)
+      --against <ref.json>     compare sequentially against a reference snapshot and early-stop when
+                               a difference is already statistically proven (alpha-spending bound)
+      --alpha <p>              significance threshold for --against early-stopping (default 0.001)
       --concurrency <n>        requests at once (default 4)
       --probes <file>          your own probe set (default: the built-in one)
       --label <text>           a note kept in the snapshot
@@ -70,6 +73,8 @@ async function snapshotCommand(argv: string[]): Promise<number> {
       samples: { type: 'string' },
       temperature: { type: 'string' },
       'sampling-max-tokens': { type: 'string' },
+      against: { type: 'string' },
+      alpha: { type: 'string' },
       concurrency: { type: 'string' },
       probes: { type: 'string' },
       label: { type: 'string' },
@@ -107,6 +112,8 @@ async function snapshotCommand(argv: string[]): Promise<number> {
     extraBody = parsed as Record<string, unknown>
   }
   const endpoint: Endpoint = { api, baseUrl, model: values.model, apiKey, ...(extraBody && { extraBody }) }
+  const against = values.against ? parseSnapshot(await readJson(values.against)) : undefined
+  const alpha = numberOption(values.alpha, 'alpha', 0)
   const tty = process.stderr.isTTY
   const failures = new Map<string, number>()
   const snapshot = await takeSnapshot(endpoint, probes, {
@@ -116,6 +123,8 @@ async function snapshotCommand(argv: string[]): Promise<number> {
     samplingMaxTokens: numberOption(values['sampling-max-tokens'], 'sampling-max-tokens', 1),
     concurrency: numberOption(values.concurrency, 'concurrency', 1),
     label: values.label ?? null,
+    ...(against && { against }),
+    ...(alpha !== undefined && { alpha }),
     onProgress: (done, total) => {
       if (tty) process.stderr.write(`\r${done}/${total} requests`)
       else if (done === total || done % 50 === 0) console.error(`${done}/${total} requests`)
@@ -133,11 +142,14 @@ async function snapshotCommand(argv: string[]): Promise<number> {
   await writeFile(out, JSON.stringify(snapshot, null, 1) + '\n')
 
   const parts: string[] = []
-  if (snapshot.logprobs) parts.push(`${snapshot.logprobs.answers.filter(a => a !== null).length}/${snapshot.logprobs.answers.length} prompts with logprobs`)
+  if (snapshot.logprobs) {
+    const lpStr = `${snapshot.logprobs.answers.filter(a => a !== null).length}/${snapshot.logprobs.answers.length} prompts with logprobs`
+    parts.push(snapshot.logprobs.earlyStoppedAt ? `${lpStr} (early-stopped at ${snapshot.logprobs.earlyStoppedAt} prompts)` : lpStr)
+  }
   if (snapshot.sampling) {
-    const { answers, failed, empty } = snapshot.sampling
+    const { answers, failed, empty, earlyStoppedAt } = snapshot.sampling
     const answered = answers.flat().length
-    parts.push(`${answered} sampled answers`)
+    parts.push(earlyStoppedAt ? `${answered} sampled answers (early-stopped at ${earlyStoppedAt} samples/prompt)` : `${answered} sampled answers`)
     if (empty > 0.2 * (answered + empty)) {
       console.error(`Warning: ${empty} of ${answered + empty} responses had no answer text and are left out. A reasoning model may have run out of tokens while thinking: raise --sampling-max-tokens.`)
     }

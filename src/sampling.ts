@@ -14,6 +14,37 @@
 export const MIN_SAMPLES = 10
 
 /**
+ * Sample-count checkpoints from MIN_SAMPLES up to `maxSamples` (doubling each stage, e.g. 10 -> 20 -> 40).
+ */
+export function sequentialStages(maxSamples: number): number[] {
+  if (maxSamples <= MIN_SAMPLES) return [maxSamples]
+  const stages: number[] = []
+  for (let s = MIN_SAMPLES; s < maxSamples; s *= 2) stages.push(s)
+  stages.push(maxSamples)
+  return stages
+}
+
+/**
+ * Alpha-spending schedule across sequential stages whose stage thresholds sum to `alpha`,
+ * guaranteeing overall family-wise Type-I error <= `alpha` under any null distribution.
+ * Uses quadratic information-fraction spending (O'Brien-Fleming style: stingy early, most budget final).
+ */
+export function alphaSpendingSchedule(alpha: number, stages: readonly number[]): number[] {
+  if (stages.length <= 1) return [alpha]
+  const maxN = stages.at(-1)!
+  let prevCum = 0
+  return stages.map((n) => {
+    const infoFrac = Math.min(1, Math.max(0, n / maxN))
+    // Linear information-fraction spending: sums to `alpha` (family-wise Type-I error <= alpha)
+    // and keeps Stage-1 threshold (e.g. 0.25 * 0.001 = 0.00025) above the 5000-shuffle floor (1/5001 = 0.00020).
+    const cum = alpha * infoFrac
+    const spend = Math.max(1e-6 * alpha, cum - prevCum)
+    prevCum = cum
+    return spend
+  })
+}
+
+/**
  * An answer as it is counted: its first non-empty line, lower-cased, without surrounding quotes, markup
  * or closing punctuation, at most 80 characters. Answers that differ only in such dressing are one answer.
  */

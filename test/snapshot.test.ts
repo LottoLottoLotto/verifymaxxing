@@ -226,3 +226,24 @@ test('a hidden system prompt is told apart from a changed model', async () => {
   const silent = (await snapshotOf(BASE, { samples: 12 }, claude)).snapshot
   assert.equal(compareSnapshots(silent, silent).input.kind, 'unknown')
 })
+
+test('sequential alpha-spending early-stops on a swapped model and completes on the same model', async () => {
+  const claude: Endpoint = { api: 'anthropic', baseUrl: 'https://fake.test', model: 'claude', apiKey: 'ak-secret' }
+  const reference = (await snapshotOf({ ...BASE, seed: 10 }, { samples: 40 }, claude)).snapshot
+
+  // Clearly different distribution stops at stage 1 (10 samples/prompt = 160 requests instead of 640!)
+  const swapped = await snapshotOf(
+    { ...BASE, seed: 11, answers: { lantern: 9, river: 1 } },
+    { samples: 40, against: reference },
+    claude,
+  )
+  assert.equal(swapped.snapshot.sampling!.earlyStoppedAt, 10)
+  assert.equal(swapped.requests, BUILTIN_PROBES.sampling.length * 10)
+  assert.equal(compareSnapshots(reference, swapped.snapshot).verdict, 'different')
+
+  // Identical distribution does NOT false-stop early: runs all 40 samples/prompt and agrees
+  const same = await snapshotOf({ ...BASE, seed: 12 }, { samples: 40, against: reference }, claude)
+  assert.equal(same.snapshot.sampling!.earlyStoppedAt, undefined)
+  assert.equal(same.requests, BUILTIN_PROBES.sampling.length * 40)
+  assert.equal(compareSnapshots(reference, same.snapshot).verdict, 'same')
+})
