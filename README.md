@@ -78,7 +78,7 @@ irm https://github.com/LottoLottoLotto/verifymaxxing/releases/latest/download/in
 
 The scripts check the download against the release's `checksums.txt` and install `vmx` to `~/.local/bin`
 (`%LOCALAPPDATA%\Programs\vmx` on Windows); set `VMX_INSTALL_DIR` to put it elsewhere and `VMX_VERSION`
-(e.g. `v0.2.0`) to pin a release. The binaries are also attached to each
+(e.g. `v0.3.0`) to pin a release. The binaries are also attached to each
 [GitHub release](https://github.com/LottoLottoLotto/verifymaxxing/releases) for manual download.
 
 **From source** (Go 1.26 or later, no other dependencies):
@@ -88,7 +88,13 @@ git clone https://github.com/LottoLottoLotto/verifymaxxing && cd verifymaxxing
 go build ./cmd/vmx
 ```
 
-That gives `./vmx`. vmx was a Node program up to v0.2.0; since v0.3.0 it is written in Go. Snapshots, probe
+That gives `./vmx`. Or, without a checkout:
+
+```
+go install github.com/LottoLottoLotto/verifymaxxing/cmd/vmx@latest
+```
+
+vmx was a Node program up to v0.2.0; since v0.3.0 it is written in Go. Snapshots, probe
 sets and p-values are the same in both, so older snapshots keep comparing.
 
 ### Updating
