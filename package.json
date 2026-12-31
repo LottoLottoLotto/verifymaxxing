@@ -1,6 +1,6 @@
 {
   "name": "verifymaxxing",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fingerprint what a model endpoint serves and tell whether two fingerprints come from the same model.",
   "license": "MIT",
   "repository": "github:LottoLottoLotto/verifymaxxing",

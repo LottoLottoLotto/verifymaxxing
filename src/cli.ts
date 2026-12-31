@@ -7,6 +7,8 @@ import { DEFAULT_THRESHOLDS } from './logprobs.js'
 import { BUILTIN_PROBES, parseProbeSet, probeSetHash, type ProbeSet } from './probes.js'
 import type { ApiKind, Endpoint } from './providers.js'
 import { parseSnapshot, takeSnapshot, VERSION, type Method, type Snapshot } from './snapshot.js'
+import { cleanupOld, defaultEnv, installBinary, planUpdate, updateSource } from './update.js'
+import { spawnSync } from 'node:child_process'
 
 const USAGE = `verifymaxxing ${VERSION}: fingerprint what a model endpoint serves, and compare fingerprints.
 
@@ -35,6 +37,13 @@ const USAGE = `verifymaxxing ${VERSION}: fingerprint what a model endpoint serve
       Exit status: 0 same or no difference detected, 1 different, 2 inconclusive, 3 error.
 
   vmx probes [--json]   show the built-in probe set (--json: as a file to start your own from)
+
+  vmx update [--check] [--version <tag>] [--force] [--json]
+      Replace this vmx binary with the latest GitHub release (SHA-256 verified), or, in a source
+      checkout, run git pull --ff-only, npm ci and npm run build.
+      --check    only report whether an update is available (exit 0 up to date, 1 update available)
+      --version  install a specific release tag, e.g. v0.2.0 (also a downgrade)
+      --force    reinstall even when already up to date
 `
 
 class UsageError extends Error {}
@@ -214,13 +223,64 @@ function probesCommand(argv: string[]): number {
   return 0
 }
 
+async function updateCommand(argv: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      check: { type: 'boolean', default: false },
+      version: { type: 'string' },
+      force: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    },
+  })
+  const env = defaultEnv()
+  const plan = await planUpdate(env, VERSION, { version: values.version, force: values.force })
+  const say = (report: Record<string, unknown>, text: string) => console.log(values.json ? JSON.stringify(report, null, 1) : text)
+
+  if (plan.mode === 'source') {
+    if (values.version) throw new UsageError('--version applies to release binaries; in a source checkout use git checkout <tag>')
+    if (values.check) {
+      const git = (...args: string[]) => spawnSync('git', ['-C', plan.path, ...args], { encoding: 'utf8' })
+      const fetched = git('fetch', '--quiet')
+      const behind = git('rev-list', '--count', 'HEAD..@{u}')
+      if (fetched.status !== 0 || behind.status !== 0) throw new Error(`cannot check ${plan.path} against its upstream: ${(fetched.stderr || behind.stderr).trim()}`)
+      const commits = Number.parseInt(behind.stdout.trim(), 10) || 0
+      say({ mode: 'source', path: plan.path, version: VERSION, commitsBehind: commits, updateAvailable: commits > 0 },
+        commits > 0 ? `vmx ${VERSION} (source checkout at ${plan.path}) is ${commits} commit(s) behind; run vmx update` : `vmx ${VERSION} (source checkout at ${plan.path}) is up to date`)
+      return commits > 0 ? 1 : 0
+    }
+    await updateSource(plan.path, line => console.error(line))
+    say({ mode: 'source', path: plan.path, updated: true }, `Updated the source checkout at ${plan.path}`)
+    return 0
+  }
+
+  if (values.check) {
+    say({ mode: 'binary', current: VERSION, latest: plan.target, updateAvailable: plan.needed, path: plan.path },
+      plan.needed ? `vmx ${VERSION} -> ${plan.target} is available; run vmx update` : `vmx ${VERSION} is up to date (latest release ${plan.target})`)
+    return plan.needed ? 1 : 0
+  }
+  if (!plan.needed) {
+    say({ mode: 'binary', current: VERSION, latest: plan.target, updated: false, path: plan.path }, `vmx ${VERSION} is up to date (latest release ${plan.target}); --force reinstalls`)
+    return 0
+  }
+  console.error(`Downloading ${plan.assetUrl}`)
+  await installBinary(env, plan)
+  const check = spawnSync(plan.path, ['--version'], { encoding: 'utf8' })
+  const installed = check.status === 0 ? check.stdout.trim() : 'unknown (the new binary did not run)'
+  say({ mode: 'binary', previous: VERSION, version: installed, target: plan.target, path: plan.path, updated: true },
+    `Updated vmx ${VERSION} -> ${installed} at ${plan.path} (SHA-256 verified)`)
+  return check.status === 0 ? 0 : 3
+}
+
 async function main(): Promise<number> {
   const [command, ...rest] = process.argv.slice(2)
+  if (process.platform === 'win32') await cleanupOld(process.execPath)
   try {
     if (command === 'snapshot') return await snapshotCommand(rest)
     if (command === 'compare') return await compareCommand(rest)
     if (command === 'probes') return probesCommand(rest)
-    if (command === '--version') {
+    if (command === 'update') return await updateCommand(rest)
+    if (command === '--version' || command === 'version') {
       console.log(VERSION)
       return 0
     }

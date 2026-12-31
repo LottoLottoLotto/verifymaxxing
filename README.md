@@ -64,7 +64,24 @@ difference.
 
 ## Install
 
-Node 20 or later.
+**Release binary** (Linux and macOS, x64 and arm64; no Node needed):
+
+```
+curl -fsSL https://github.com/LottoLottoLotto/verifymaxxing/releases/latest/download/install.sh | sh
+```
+
+**Windows** (x64, PowerShell):
+
+```
+irm https://github.com/LottoLottoLotto/verifymaxxing/releases/latest/download/install.ps1 | iex
+```
+
+The scripts check the download against the release's `checksums.txt` and install `vmx` to `~/.local/bin`
+(`%LOCALAPPDATA%\Programs\vmx` on Windows); set `VMX_INSTALL_DIR` to put it elsewhere and `VMX_VERSION`
+(e.g. `v0.2.0`) to pin a release. The binaries are also attached to each
+[GitHub release](https://github.com/LottoLottoLotto/verifymaxxing/releases) for manual download.
+
+**From source** (Node 20 or later):
 
 ```
 git clone https://github.com/LottoLottoLotto/verifymaxxing && cd verifymaxxing
@@ -73,6 +90,18 @@ npm run build
 ```
 
 Then `node dist/src/cli.js`, or `npm link` to have `vmx` on your PATH.
+
+### Updating
+
+```
+vmx update            # install the latest release, if newer (SHA-256 verified)
+vmx update --check    # only report: exit 0 up to date, 1 update available
+vmx update --version v0.2.0   # install a specific release (also a downgrade)
+```
+
+A release binary replaces itself in place. In a source checkout `vmx update` runs `git pull --ff-only`,
+`npm ci` and `npm run build`, and `--check` reports how many commits it is behind. Set `GITHUB_TOKEN` to
+raise the GitHub API rate limit.
 
 ## Use
 

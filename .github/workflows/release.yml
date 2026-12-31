@@ -1,0 +1,130 @@
+name: Release
+
+# Pushing a tag like v0.2.0 tests, builds standalone vmx binaries for Linux, macOS and Windows (Bun
+# --compile, no Node needed to run them), runs each on its own system, and publishes a GitHub release with
+# checksums.txt and the install scripts. "Run workflow" does everything except publish.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: "1.5.0"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Tag matches package.json
+        if: github.ref_type == 'tag'
+        run: |
+          want="v$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $want" >&2
+            exit 1
+          fi
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: npm ci
+      - run: npm run build
+      - name: Compile standalone binaries
+        run: |
+          mkdir -p release
+          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64; do
+            out="release/vmx-$target"
+            case "$target" in windows-*) out="$out.exe" ;; esac
+            bun build dist/src/cli.js --compile --minify --target="bun-$target" --outfile "$out"
+          done
+          cp install.sh install.ps1 release/
+          (cd release && sha256sum vmx-* install.sh install.ps1 > checksums.txt && cat checksums.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  # Run each binary on the system it was built for.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bin: vmx-linux-x64
+          - os: ubuntu-24.04-arm
+            bin: vmx-linux-arm64
+          - os: macos-latest
+            bin: vmx-darwin-arm64
+          - os: windows-latest
+            bin: vmx-windows-x64.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Checksum, version, probes, usage
+        run: |
+          set -euo pipefail
+          cd release
+          grep " ${{ matrix.bin }}\$" checksums.txt | (sha256sum -c - 2>/dev/null || shasum -a 256 -c -)
+          chmod +x "${{ matrix.bin }}"
+          version="$(./${{ matrix.bin }} --version)"
+          echo "version $version"
+          test "$version" = "$(node -p 'require("../package.json").version')"
+          ./${{ matrix.bin }} probes | head -n 3
+          ./${{ matrix.bin }} help | grep -q "vmx update"
+      - name: Install script
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          # Point install.sh at the files just built instead of a published release.
+          dir="$(mktemp -d)"
+          sed "s|curl -fsSL -o \"\$tmp/\$asset\" \"\$base/\$asset\"|cp release/\$asset \"\$tmp/\$asset\"|; s|curl -fsSL -o \"\$tmp/checksums.txt\" \"\$base/checksums.txt\"|cp release/checksums.txt \"\$tmp/checksums.txt\"|" install.sh > local-install.sh
+          VMX_INSTALL_DIR="$dir" sh local-install.sh
+          "$dir/vmx" --version
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, build, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" release/* --title "vmx $TAG" --generate-notes --verify-tag

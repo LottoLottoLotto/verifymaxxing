@@ -7,7 +7,7 @@ import { probeSetHash, type ProbeSet } from './probes.js'
 import { complete, EndpointError, type ApiKind, type CompleteOptions, type Completion, type CompletionRequest, type Endpoint } from './providers.js'
 import { alphaSpendingSchedule, compareSamples, normalizeAnswer, sequentialStages } from './sampling.js'
 
-export const VERSION = '0.1.0'
+export const VERSION = '0.2.0'
 
 export interface LogprobParams {
   maxTokens: number
